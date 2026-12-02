@@ -4,6 +4,20 @@
 
   var MISS_DELAY = 900; // ms a mismatched pair stays visible
 
+  // Which screen is on top. One source of truth for setup/game/overlay
+  // visibility, instead of toggling three `hidden` flags by hand.
+  var View = { MENU: "menu", PLAYING: "playing", RESULT: "result" };
+
+  // Where a game instance is in its life. Lets onCardClick and the
+  // deferred win popup both ask "is this game still live?" from one
+  // field instead of inferring it from timer state or DOM visibility.
+  var Status = { PLAYING: "playing", FINISHED: "finished" };
+
+  // What a click does right now. Replaces the old `busy` flag plus
+  // `selection.length` plus a `pendingMiss` object with one named state
+  // per round: no card up, one card up, or a mismatch waiting to close.
+  var Turn = { IDLE: "idle", ONE_UP: "one-up", MISMATCH: "mismatch" };
+
   var el = {
     setup: document.getElementById("setup"),
     game: document.getElementById("game"),
@@ -35,6 +49,7 @@
   var settings = { players: 1, pairs: 8, cols: 4, colsNarrow: 4 };
 
   var state = null;
+  var view = View.MENU;
   var soundOn = true;
   var tickHandle = null;
 
@@ -236,6 +251,15 @@
     );
   }
 
+  /* ----------------------------------------------------------- view */
+
+  function setView(next) {
+    view = next;
+    el.setup.hidden = view !== View.MENU;
+    el.game.hidden = view === View.MENU;
+    el.overlay.hidden = view !== View.RESULT;
+  }
+
   /* ----------------------------------------------------------- play */
 
   function startGame() {
@@ -244,13 +268,14 @@
       (el.name2.value || "").trim() || "Player 2"
     ];
 
-    if (state && state.pendingMiss) clearTimeout(state.pendingMiss.timer);
+    if (state && state.turn === Turn.MISMATCH) clearTimeout(state.mismatchTimer);
 
     state = {
+      status: Status.PLAYING,
+      turn: Turn.IDLE,
       deck: buildDeck(settings.pairs),
       selection: [],
-      pendingMiss: null,
-      busy: false,
+      mismatchTimer: null,
       moves: 0,
       matched: 0,
       current: 0,
@@ -276,19 +301,19 @@
     el.timer.textContent = "0:00";
     updateStats();
 
-    el.setup.hidden = true;
-    el.game.hidden = false;
-    el.overlay.hidden = true;
     stopTimer();
+    setView(View.PLAYING);
   }
 
   function onCardClick(index) {
+    if (!state || state.status !== Status.PLAYING) return;
+
     // Impatient players shouldn't have to wait out the mismatch pause —
     // a third click closes the previous pair and counts straight away.
-    if (state.pendingMiss) flushMiss();
+    if (state.turn === Turn.MISMATCH) resolveMismatchNow();
 
     var card = state.deck[index];
-    if (state.busy || card.flipped || card.matched) return;
+    if (card.flipped || card.matched) return;
 
     if (state.startedAt === null) startTimer();
 
@@ -297,9 +322,11 @@
     state.selection.push(index);
     sfx.flip();
 
-    if (state.selection.length < 2) return;
+    if (state.turn === Turn.IDLE) {
+      state.turn = Turn.ONE_UP;
+      return;
+    }
 
-    state.busy = true;
     state.moves++;
     if (settings.players === 1) el.moves.textContent = String(state.moves);
 
@@ -309,7 +336,7 @@
     if (state.deck[a].face.key === state.deck[b].face.key) {
       resolveMatch(a, b);
     } else {
-      resolveMiss(a, b);
+      enterMismatch(a, b);
     }
   }
 
@@ -319,7 +346,7 @@
     state.matched++;
     state.scores[state.current]++;
     state.selection = [];
-    state.busy = false;
+    state.turn = Turn.IDLE;
     paintCard(a);
     paintCard(b);
     sfx.match();
@@ -328,31 +355,27 @@
     if (state.matched === settings.pairs) finish();
   }
 
-  function resolveMiss(a, b) {
+  function enterMismatch(a, b) {
     sfx.miss();
+    state.turn = Turn.MISMATCH;
     cardEl(a).classList.add("is-wrong");
     cardEl(b).classList.add("is-wrong");
-    state.pendingMiss = {
-      a: a,
-      b: b,
-      timer: setTimeout(flushMiss, MISS_DELAY)
-    };
+    state.mismatchTimer = setTimeout(resolveMismatchNow, MISS_DELAY);
   }
 
-  function flushMiss() {
-    var miss = state.pendingMiss;
-    if (!miss) return;
-    clearTimeout(miss.timer);
-    state.pendingMiss = null;
+  function resolveMismatchNow() {
+    if (state.turn !== Turn.MISMATCH) return;
+    clearTimeout(state.mismatchTimer);
+    state.mismatchTimer = null;
 
-    [miss.a, miss.b].forEach(function (i) {
+    // `selection` still holds exactly the mismatched pair at this point.
+    state.selection.forEach(function (i) {
       state.deck[i].flipped = false;
       cardEl(i).classList.remove("is-wrong");
       paintCard(i);
     });
-
     state.selection = [];
-    state.busy = false;
+    state.turn = Turn.IDLE;
 
     if (settings.players === 2) {
       state.current = state.current === 0 ? 1 : 0;
@@ -397,15 +420,20 @@
 
   function finish() {
     stopTimer();
+    state.status = Status.FINISHED;
     if (state.startedAt !== null) {
       state.elapsed = Math.floor((Date.now() - state.startedAt) / 1000);
     }
-    var finished = state; // don't pop the result over a game already left behind
+
+    // Capture which game this popup belongs to: if the player bails to the
+    // menu or starts a new game during the delay below, both checks below
+    // catch it and the stale popup is skipped.
+    var thisGame = state;
     setTimeout(function () {
-      if (state !== finished || el.game.hidden) return;
+      if (state !== thisGame || view !== View.PLAYING) return;
       sfx.win();
       showResult();
-      el.overlay.hidden = false;
+      setView(View.RESULT);
       el.againBtn.focus();
     }, 450);
   }
@@ -464,10 +492,8 @@
 
   function toMenu() {
     stopTimer();
-    if (state && state.pendingMiss) clearTimeout(state.pendingMiss.timer);
-    el.overlay.hidden = true;
-    el.game.hidden = true;
-    el.setup.hidden = false;
+    if (state && state.turn === Turn.MISMATCH) clearTimeout(state.mismatchTimer);
+    setView(View.MENU);
   }
 
   el.startBtn.addEventListener("click", startGame);
@@ -482,7 +508,10 @@
   });
 
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape" && !el.game.hidden) toMenu();
+    // Matches the original behavior of the `el.game.hidden` check: Escape
+    // also works from the result overlay, since the board stays visible
+    // underneath it.
+    if (e.key === "Escape" && view !== View.MENU) toMenu();
   });
 
   updateDeckNote();
