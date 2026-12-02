@@ -240,6 +240,11 @@ body {
 /* ------------------------------------------------------------ board */
 
 .board {
+  /* The columns/rows actually on screen right now — redefined by the
+     narrow-screen query below so the one formula under `pointer: coarse`
+     always fits whichever grid is currently showing. */
+  --fit-cols: var(--cols, 4);
+  --fit-rows: var(--rows, 4);
   display: grid;
   grid-template-columns: repeat(var(--cols, 4), 1fr);
   gap: var(--gap);
@@ -260,11 +265,11 @@ body {
        readable minimum — it scrolls a little there instead. */
     max-width: min(
       980px,
-      max(calc(var(--cols, 4) * 84px), calc(((100vh - 118px) / var(--rows, 4)) * 0.75 * var(--cols, 4)))
+      max(calc(var(--fit-cols) * 84px), calc(((100vh - 118px) / var(--fit-rows)) * 0.75 * var(--fit-cols)))
     );
     max-width: min(
       980px,
-      max(calc(var(--cols, 4) * 84px), calc(((100dvh - 118px) / var(--rows, 4)) * 0.75 * var(--cols, 4)))
+      max(calc(var(--fit-cols) * 84px), calc(((100dvh - 118px) / var(--fit-rows)) * 0.75 * var(--fit-cols)))
     );
   }
 }
@@ -403,23 +408,16 @@ body {
 .result-actions { display: grid; gap: 10px; }
 .result-actions .ghost-btn { padding: 13px; }
 
-/* Phones: fewer, bigger cards — 30 tiny stickers are unplayable at 6 across. */
+/* Phones: fewer, bigger cards — 30 tiny stickers are unplayable at 6 across.
+   Redefining --fit-cols/--fit-rows here is enough to retarget the single
+   pointer:coarse formula above at the narrow grid — no formula to repeat. */
 @media (max-width: 600px) {
-  .board { grid-template-columns: repeat(var(--cols-narrow, 4), 1fr); }
-  .player-name { max-width: 6ch; }
-}
-
-@media (max-width: 600px) and (pointer: coarse) {
   .board {
-    max-width: min(
-      980px,
-      max(calc(var(--cols-narrow, 4) * 84px), calc(((100vh - 118px) / var(--rows-narrow, 4)) * 0.75 * var(--cols-narrow, 4)))
-    );
-    max-width: min(
-      980px,
-      max(calc(var(--cols-narrow, 4) * 84px), calc(((100dvh - 118px) / var(--rows-narrow, 4)) * 0.75 * var(--cols-narrow, 4)))
-    );
+    grid-template-columns: repeat(var(--cols-narrow, 4), 1fr);
+    --fit-cols: var(--cols-narrow, 4);
+    --fit-rows: var(--rows-narrow, 4);
   }
+  .player-name { max-width: 6ch; }
 }
 
 @media (prefers-reduced-motion: reduce) {
